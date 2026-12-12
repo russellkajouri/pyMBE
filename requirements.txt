@@ -10,3 +10,6 @@ pydantic>=2.11.9
 tqdm>=4.67.1
 # soft dependencies to run the testsuite
 cmake>=4.0.3 # for CTest
+# soft dependencies to check the code and build the documentation
+pdoc>=16.0.0
+pylint>=4.0.5
