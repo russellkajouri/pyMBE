@@ -52,7 +52,7 @@ from pyMBE.storage.instances.hydrogel import HydrogelInstance
 
 if importlib.util.find_spec("espressomd"):
     from pyMBE.simulation_builder.espresso_engine import EspressoSimulation
-from pyMBE.simulation_builder.lammps_engine import LammpsSimulation 
+from pyMBE.simulation_builder.lammps_engine import LammpsSimulation
 from pyMBE.simulation_builder.base_engine import DummyEngine
 from pyMBE.simulation_builder.engine_protocol import LammpsProtocol
 ## Reactions
@@ -95,6 +95,11 @@ class pymbe_library():
 
         root ('importlib.resources.abc.Traversable'):
             Root path to the pyMBE package resources.
+
+        charge_tolerance ('float'):
+            Absolute tolerance used to check charge neutrality, e.g. in
+            'create_added_salt()', 'create_counterions()' and the reaction
+            methods. Defaults to 1e-8.
     """
 
     def __init__(self, seed, temperature=None, unit_length=None, unit_charge=None, Kw=None):
@@ -136,7 +141,7 @@ class pymbe_library():
         self.simulation_engine = DummyEngine()
         self.lattice_builder = None
         self.root = importlib.resources.files(__package__)
-        self.charge_tolerance = 1e-8  # absolute tolerance for checking charge neutrality
+        self.charge_tolerance = 1e-8
 
     def _check_bond_inputs(self, bond_type, bond_parameters):
         """
@@ -157,7 +162,7 @@ class pymbe_library():
         for required_parameter in required_parameters[bond_type]:
             if required_parameter not in bond_parameters.keys():
                 raise ValueError(f"Missing required parameter {required_parameter} for {bond_type} bond")
-            
+
     def _check_dimensionality(self, variable, expected_dimensionality):
         """
         Checks if the dimensionality of 'variable' matches 'expected_dimensionality'.
@@ -2641,9 +2646,9 @@ class pymbe_library():
         logging.info(self.get_reduced_units())
 
     def set_simulation_engine(self,simulation_engine,box_l=None):
-        """ 
+        """
         Sets the instance attribute simulation_engine to an instance of a class of type SimulationEngine.
-            
+
         Args:
             simulation_engine (Any): object which contains the methods to setup molecular dynamics and montecarlo simulations
             box_l('list[float,float,float]'): list of floats with the dimensions of the box
@@ -2659,8 +2664,9 @@ class pymbe_library():
                                                       units=self.units,
                                                       kT=self.kT,
                                                       Kw=self.Kw,
-                                                      seed=self.seed)
-        elif isinstance(simulation_engine,LammpsProtocol): 
+                                                      seed=self.seed,
+                                                      charge_tolerance=self.charge_tolerance)
+        elif isinstance(simulation_engine,LammpsProtocol):
             self.simulation_engine=LammpsSimulation(box_l=box_l,
                                                       db=self.db,
                                                       lammps=simulation_engine,
