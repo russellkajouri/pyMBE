@@ -2679,13 +2679,38 @@ class pymbe_library():
 
         logging.info(self.get_reduced_units())
 
-    def set_simulation_engine(self,simulation_engine,box_l=None):
+    def set_simulation_engine(
+            self,
+            simulation_engine,
+            box_l=None,
+            lammps_units="lj",
+            lammps_atom_style="atomic"):
         """
         Sets the instance attribute simulation_engine to an instance of a class of type SimulationEngine.
 
         Args:
-            simulation_engine (Any): object which contains the methods to setup molecular dynamics and montecarlo simulations
-            box_l('list[float,float,float]'): list of floats with the dimensions of the box
+            simulation_engine (Any):
+                Simulation engine object or engine identifier.
+                For ESPResSo, an instance of espressomd.System is
+                expected. For LAMMPS file generation, use "lammps".
+
+            box_l ('list[float, float, float]', optional):
+                Dimensions of the simulation box in pyMBE reduced
+                length units. Required for LAMMPS. Defaults to None.
+
+            lammps_units ('str', optional):
+                Unit style used for generating LAMMPS input and
+                data files. Defaults to "lj".
+
+            lammps_atom_style ('str', optional):
+                Atom style defining the attributes and topology
+                of particles in LAMMPS. Defaults to "atomic".
+
+        Notes:
+            - The parameters 'lammps_units' and 'lammps_atom_style'
+            are only used when initializing the LAMMPS engine.
+            - The LAMMPS engine generates simulation input and data
+            files without requiring the LAMMPS Python interface.
         """
         ESPResSoProtocol = None
         if importlib.util.find_spec("espressomd"):
@@ -2700,14 +2725,17 @@ class pymbe_library():
                                                       Kw=self.Kw,
                                                       seed=self.seed,
                                                       charge_tolerance=self.charge_tolerance)
-        elif isinstance(simulation_engine,LammpsProtocol):
+        #elif isinstance(simulation_engine,LammpsProtocol):
+        elif isinstance(simulation_engine, str):
             self.simulation_engine=LammpsSimulation(box_l=box_l,
                                                       db=self.db,
                                                       lammps=simulation_engine,
                                                       units=self.units,
                                                       kT=self.kT,
                                                       Kw=self.Kw,
-                                                      seed=self.seed)
+                                                      seed=self.seed,
+                                                      lammps_units=lammps_units,
+                                                      atom_style=lammps_atom_style)
         else:
             raise ValueError('The specified simulation engine is not implemented yet')
 
