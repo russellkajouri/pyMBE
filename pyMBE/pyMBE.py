@@ -1113,8 +1113,8 @@ class pymbe_library():
                     self.create_bond(particle_id1=prev_central_bead_id,
                                      particle_id2=central_bead_id,
                                      use_default_bond=use_default_bond)
-                    
-                    prev_central_bead_id = central_bead_id                    
+
+                    prev_central_bead_id = central_bead_id
                     prev_central_bead_name = self.db.get_instance(pmb_type="particle", instance_id=central_bead_id).name
                     prev_central_bead_pos =central_bead_pos
             # Create a Peptide or Molecule instance and register it on the pyMBE database
@@ -1133,35 +1133,35 @@ class pymbe_library():
             pos_index+=1
             molecule_ids.append(molecule_id)
         return molecule_ids
-    
+
     def create_particle(self, name, box_l, number_of_particles, position=None, fix=False):
         """
         Creates one or more particles in an ESPResSo system based on the particle template in the pyMBE database.
-        
+
         Args:
-            name ('str'): 
-                Label of the particle template in the pyMBE database. 
-            
+            name ('str'):
+                Label of the particle template in the pyMBE database.
+
             box_l('list[float,float,float]'): list of floats with the dimensions of the box
 
-            number_of_particles ('int'): 
+            number_of_particles ('int'):
                 Number of particles to be created.
 
-            position (list of ['float','float','float'], optional): 
+            position (list of ['float','float','float'], optional):
                 Initial positions of the particles. If not given, particles are created in random positions. Defaults to None.
 
-            fix ('bool', optional): 
+            fix ('bool', optional):
                 Controls if the particle motion is frozen in the integrator, it is used to create rigid objects. Defaults to False.
 
         Returns:
-            ('list' of 'int'): 
+            ('list' of 'int'):
                 List with the ids of the particles created into the system.
-        """       
+        """
         if number_of_particles <=0:
             return []
         if not self.db._has_template(name=name, pmb_type="particle"):
             raise ValueError(f"Particle template with name '{name}' is not defined in the pyMBE database.")
-        
+
         part_tpl = self.db.get_template(pmb_type="particle",
                                         name=name)
         part_state = self.db.get_template(pmb_type="particle_state",
@@ -1177,7 +1177,7 @@ class pymbe_library():
                 particle_position = self.rng.random((1, 3))[0] *np.copy(box_l)
             else:
                 particle_position = np.array(position[index])
-            
+
             particle_id = self.db._propose_instance_id(pmb_type="particle")
             created_pid_list.append(particle_id)
             part_inst = ParticleInstance(name=name,
@@ -1186,23 +1186,23 @@ class pymbe_library():
                                          position=particle_position,
                                          fix=fix)
             self.db._register_instance(part_inst)
-                              
+
         return created_pid_list
 
     def create_protein(self, name, number_of_proteins, box_l, topology_dict):
         """
-        Creates one or more protein molecules in an ESPResSo system based on the 
+        Creates one or more protein molecules in an ESPResSo system based on the
         protein template in the pyMBE database and a provided topology.
 
         Args:
             name (str):
                 Name of the protein template stored in the pyMBE database.
-            
+
             number_of_proteins (int):
                 Number of protein molecules to generate.
 
-            box_l('list[float,float,float]'): list of floats with the dimensions of the box  
-            
+            box_l('list[float,float,float]'): list of floats with the dimensions of the box
+
             topology_dict (dict):
                 Dictionary defining the internal structure of the protein. Expected format:
                     {"ResidueName1": {"initial_pos": np.ndarray,
@@ -1211,7 +1211,7 @@ class pymbe_library():
                      "ResidueName2": { ... },
                         ...
                     }
-                The '"initial_pos"' entry is required and represents the residue’s
+                The '"initial_pos"' entry is required and represents the residue's
                 reference coordinates before shifting to the protein's center-of-mass.
 
         Returns:
@@ -2612,28 +2612,41 @@ class pymbe_library():
         part_tpl.initial_state = state_name
         logging.info(f"Default initial state of particle {particle_name} set to {state_name}.")
 
-    def set_reduced_units(self, unit_length=None, unit_charge=None, temperature=None, Kw=None):
+    def set_reduced_units(
+                self,
+                unit_length=None,
+                unit_charge=None,
+                temperature=None,
+                Kw=None,
+                unit_mass=None):
         """
         Sets the set of reduced units used by pyMBE.units and it prints it.
 
         Args:
-            unit_length ('pint.Quantity', optional): 
-                Reduced unit of length defined using the 'pmb.units' UnitRegistry. Defaults to None. 
+            unit_length ('pint.Quantity', optional):
+                Reduced unit of length defined using the 'pmb.units' UnitRegistry. Defaults to None.
 
-            unit_charge ('pint.Quantity', optional): 
-                Reduced unit of charge defined using the 'pmb.units' UnitRegistry. Defaults to None. 
+            unit_charge ('pint.Quantity', optional):
+                Reduced unit of charge defined using the 'pmb.units' UnitRegistry. Defaults to None.
 
-            temperature ('pint.Quantity', optional): 
-                Temperature of the system, defined using the 'pmb.units' UnitRegistry. Defaults to None. 
+            temperature ('pint.Quantity', optional):
+                Temperature of the system, defined using the 'pmb.units' UnitRegistry. Defaults to None.
 
-            Kw ('pint.Quantity', optional): 
-                Ionic product of water in mol^2/l^2. Defaults to None. 
+            Kw ('pint.Quantity', optional):
+                Ionic product of water in mol^2/l^2. Defaults to None.
+
+            unit_mass ('pint.Quantity', optional):
+                        Reference mass defined using the 'pmb.units'
+                        UnitRegistry. Used to define the reduced mass
+                        and derived dynamical units. Defaults to None.
 
         Notes:
             - If no 'temperature' is given, a value of 298.15 K is assumed by default.
             - If no 'unit_length' is given, a value of 0.355 nm is assumed by default.
-            - If no 'unit_charge' is given, a value of 1 elementary charge is assumed by default. 
-            - If no 'Kw' is given, a value of 10^(-14) * mol^2 / l^2 is assumed by default. 
+            - If no 'unit_charge' is given, a value of 1 elementary charge is assumed by default.
+            - If no 'Kw' is given, a value of 10^(-14) * mol^2 / l^2 is assumed by default.
+            - If no 'unit_mass' is given, mass-dependent reduced
+                    units are not defined.
         """
         if unit_length is None:
             unit_length= 0.355*self.units.nm
@@ -2648,12 +2661,22 @@ class pymbe_library():
         dimensionalities=["[length]","[temperature]","[charge]"]
         for variable,dimensionality in zip(variables,dimensionalities):
             self._check_dimensionality(variable,dimensionality)
+
+        if unit_mass is not None:
+            variables.append(unit_mass)
+            dimensionalities.append("[mass]")
+
+
         self.Kw=Kw*self.units.mol**2 / (self.units.l**2)
         self.kT=temperature*self.kB
         self.units._build_cache()
         self.units.define(f'reduced_energy = {self.kT} ')
         self.units.define(f'reduced_length = {unit_length}')
         self.units.define(f'reduced_charge = {unit_charge}')
+
+        if unit_mass is not None:
+            self.units.define(f"reduced_mass = {unit_mass}")
+
         logging.info(self.get_reduced_units())
 
     def set_simulation_engine(self,simulation_engine,box_l=None):
