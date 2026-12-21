@@ -18,6 +18,10 @@
 
 from pyMBE.simulation_builder.base_engine import SimulationEngine
 
+import logging
+import time
+
+from itertools import combinations_with_replacement
 
 class LammpsSimulation(SimulationEngine):
     """
@@ -45,21 +49,359 @@ class LammpsSimulation(SimulationEngine):
     - No pyMBE-specific LAMMPS styles, plugins or patches are required.
     - pyMBE works without LAMMPS and is packaged separately from it.
     """
-    def __init__(self, box_l=None, db=None, lammps=None, units=None,
-                 kT=None, Kw=None, seed=None):
+    WELCOME_MESSAGE = "LAMMPS input file written by PyMBE"
+    SUPPORTED_UNITS = ("lj", )
+    SUPPORTED_ATOM_STYLES = ("atomic", )
+    SUPPORTED_PAIR_STYLES = ('lj/cut', )
+    UNIT_MAP = {
+        ## The unit_charge of LAMMPS and PyMBE is different
+        "lj": {
+            "mass": "reduced_mass",
+            "length": "reduced_length",
+            "time": "reduced_time",
+            "energy": "reduced_energy",
+            "velocity": "reduced_velocity",
+            "force": "reduced_force",
+            "torque": "reduced_torque",
+            "temperature": "reduced_temperature",
+            "pressure": "reduced_pressure",
+            "dynamic_viscosity": "reduced_viscosity",
+            "charge": "lammps_reduced_charge", ## "reduced_charge",
+            "dipole": "reduced_dipole",
+            "electric_field": "reduced_Efield",
+            "mass_density": "reduced_mass_density"
+
+        },
+
+        "real": {
+            "mass": "gram / mole",
+            "length": "angstrom",
+            "time": "femtosecond",
+            "energy": "kilocalorie / mole",
+            "velocity": "angstrom / femtosecond",
+            "force": "kilocalorie / mole / angstrom",
+            "torque": "kilocalorie / mole",
+            "temperature": "kelvin",
+            "pressure": "atmosphere",
+            "dynamic_viscosity": "poise",
+            "charge": "elementary_charge",
+            "dipole": "elementary_charge * angstrom",
+            "electric_field": "volt / angstrom",
+            "mass_density": "gram / centimeter**3",
+        },
+    }
+
+    COMMAND_SECTIONS = (
+        "header",
+        "interaction_styles",
+        "system",
+        "interaction_coefficients",
+        "settings",
+        "integration",
+        "thermostat",
+        "monte_carlo",
+        "computes",
+        "thermo",
+        "trajectories",
+        "run",
+        "finalization"
+    )
+
+    READ_DATA_EXTRA_KEYWORDS = (
+        "extra/atom/types",
+        "extra/bond/types",
+        "extra/angle/types",
+        "extra/dihedral/types",
+        "extra/improper/types",
+        "extra/bond/per/atom",
+        "extra/angle/per/atom",
+        "extra/dihedral/per/atom",
+        "extra/improper/per/atom",
+        "extra/special/per/atom",
+    )
+
+    def __init__(self, box_l=None, db=None, lammps=None, units = None,
+                 kT=None, Kw=None, seed=None, atom_style=None, lammps_units=None):
         self.box_l = box_l
         self.db = db
         self.lammps = lammps
-        self.units = units
         self.kT = kT
         self.Kw = Kw
         self.seed = seed
+        self.units = units
+
+        self.commands = {
+            section: [] for section in self.COMMAND_SECTIONS
+        }
+
+        if lammps_units not in self.SUPPORTED_UNITS:
+            raise NotImplementedError(
+                f"LAMMPS unit style '{lammps_units}' is not supported by pyMBE. "
+                f"Supported unit styles: {self.SUPPORTED_UNITS}"
+            )
+
+        elif lammps_units == "lj" and "reduced_mass" not in self.units:
+            raise ValueError(
+                "A reference mass must be defined using "
+                "set_reduced_units(unit_mass=...) "
+                "before initializing the LAMMPS LJ engine."
+            )
+
+        if atom_style not in self.SUPPORTED_ATOM_STYLES:
+            raise NotImplementedError(
+                f"LAMMPS atom style '{atom_style}' is not supported by pyBME. "
+                f"Supported atom styles: {self.SUPPORTED_ATOM_STYLES}"
+            )
+
+        self.lammps_units = lammps_units
+        self.atom_style = atom_style
+        self._define_units()
+        self.commands["header"].append(f'{"units":<15s}{self.lammps_units}')
+        self.commands["header"].append(f'{"atom_style":<15s}{self.atom_style}')
+        self.commands["header"].append(f'{"dimensions":<15s}{3}')
+        print(f"LAMMPS unit style {lammps_units}")
+
+    def setup_lj_interactions(
+            self,
+            pair_style='lj/cut',
+            shift_potential=True,
+            combining_rule="Lorentz-Berthelot"):
+        """
+        Generates LAMMPS commands for Lennard-Jones interactions.
+        """
+
+        pair_coefficients = []
+        cutoffs = []
+
+        if pair_style not in self.SUPPORTED_PAIR_STYLES:
+            raise ValueError(
+                f"LAMMPS pair style '{pair_style}' is not supported by pyMBE. "
+                f"Supported atom styles: {self.SUPPORTED_ATOM_STYLES}"
+            )
+
+
+        for name_i, name_j in combinations_with_replacement(
+                self.lammps_type_map, 2):
+
+            type_i = self.lammps_type_map[name_i]
+            type_j = self.lammps_type_map[name_j]
+
+            params = self.db.get_lj_parameters(
+                particle_name1=name_i,
+                particle_name2=name_j,
+                combining_rule=combining_rule
+            )
+
+            if not params:
+                raise NotImplementedError(
+                    "Non-interacting particle types are not supported yet."
+                )
+
+            if params["offset"] != 0:
+                raise NotImplementedError(
+                    "Nonzero LJ offsets are not supported by lj/cut."
+                )
+
+            epsilon = self._convert_units(params["epsilon"], "energy")
+            sigma = self._convert_units(params["sigma"], "length")
+            cutoff = self._convert_units(params["cutoff"], "length")
+
+            cutoffs.append(cutoff)
+
+            pair_coefficients.append(
+                f"pair_coeff {min(type_i, type_j)} "
+                f"{max(type_i, type_j)} "
+                f"{epsilon:.4f} {sigma:.4f} {cutoff:.4f}"
+            )
+
+        # Pair style
+        self.commands["interaction_styles"].append(
+            f"pair_style {pair_style} {max(cutoffs):.4f}"
+        )
+
+        # Potential shifting
+        shift = "yes" if shift_potential else "no"
+
+        self.commands["interaction_styles"].append(
+            f"pair_modify shift {shift}"
+        )
+
+        # Pair coefficients
+        self.commands["interaction_coefficients"].extend(
+            pair_coefficients
+        )
+
+    def read_data(self,
+                  filename="system.data",
+                  add=None,
+                  offset=None,
+                  shift=None,
+                  extra=None,
+                  group=None,
+                  nocoeff=False):
+        """
+        TODO what about piping a system to pyMBE
+        Registers a LAMMPS data file in the input script.
+
+        Args:
+        filename ('str'):
+            Path to the LAMMPS data file.
+
+        add ('str', 'int', 'tuple[int, int]', optional):
+            Determines how atoms are added to an existing system.
+            Supported values are:
+            - "append": Append atom and molecule IDs.
+            - "merge": Preserve existing IDs from the data file.
+            - int: Atom ID offset.
+            - tuple: Atom ID and molecule ID offsets.
+            Defaults to None.
+
+        offset ('tuple[int, int, int, int, int]', optional):
+            Offsets added to the incoming topology type IDs, given
+            in the following order:
+            - toff: Atom type offset.
+            - boff: Bond type offset.
+            - aoff: Angle type offset.
+            - doff: Dihedral type offset.
+            - ioff: Improper type offset.
+            Defaults to None.
+
+        shift ('tuple[pint.Quantity, pint.Quantity, pint.Quantity]', optional):
+            Displacement applied to the coordinates of all incoming atoms
+            and the boundaries of the data file's simulation box along
+            the x, y and z directions, respectively.
+
+            Each component is converted to the selected LAMMPS length
+            units. Requires the 'add' argument.
+            2D is not supporeted.
+
+            Defaults to None, meaning no displacement is applied.
+
+        extra ('dict[str, int]', optional):
+            Additional storage reserved for atom and topology types,
+            bonded interactions and special neighbors. Dictionary keys
+            correspond to LAMMPS read_data extra keywords, and values
+            must be non-negative integers. Defaults to None.
+
+        group ('str', optional):
+            ID of the group to which all atoms read from the data file
+            are assigned. The group is created if it does not already
+            exist. Defaults to None.
+
+        nocoeff ('bool', optional):
+            If True, ignores force-field coefficients specified in the
+            LAMMPS data file. This allows force-field parameters to be
+            defined separately in the input script. Defaults to False.
+
+        Notes:
+            - The 'add' argument requires an existing simulation box.
+            - The 'offset' argument can only be used together with 'add'.
+            - All five topology offsets must be specified, even when
+            some topology types are not present in the system.
+            - This method registers the command without executing LAMMPS.
+            - The 'fix' keyword of the LAMMPS read_data command, which
+            allows a fix to process custom header lines and data file
+            sections, is currently not supported by pyMBE.
+        """
+        command = f'read_data "{filename}"'
+        if add is not None:
+
+            if isinstance(add, str) and add in ("append", "merge"):
+                command += f" add {add}"
+
+            elif type(add) is int:
+                command += f" add {add}"
+
+            elif (
+                isinstance(add, tuple)
+                and len(add) == 2
+                and all(type(value) is int for value in add)
+            ):
+                command += f" add {add[0]} {add[1]}"
+
+            else:
+                raise ValueError(f"Unsupported read_data add argument: {add}")
+
+
+            if offset is not None:
+
+                if add is None:
+                    raise ValueError(
+                        "The offset keyword requires the add keyword.")
+
+                if not (
+                    isinstance(offset, tuple) and
+                    len(offset) == 5 and
+                    all(type(value) is int for value in offset)
+                ):
+                    raise ValueError(
+                        "offset must be a \"tuple\" of five integers: "
+                        "(toff, boff, aoff, doff, ioff)."
+                    )
+
+                command += " offset " + " ".join(map(str, offset))
+
+            if shift is not None:
+                if add is None:
+                    raise ValueError(
+                        "The shift keyword requires the add keyword.")
+                if not (
+                    isinstance(shift, tuple) and
+                    len(shift) == 3 and
+                    all(type(value) is float for value in shift)
+                ):
+                    raise ValueError(
+                        "shift must be a \"tuple\" of three floats: "
+                        "(Sx, Sy, Sz)."
+                    )
+
+                command += " shift " + " ".join(
+                                f"{self._convert_units(value, 'length'):.16g}"
+                                for value in shift)
+
+            if extra is not None:
+                if not isinstance(extra, dict):
+                    raise TypeError("extra must be a dictionary.")
+
+                for keyword, value in extra.items():
+
+                    if keyword not in self.READ_DATA_EXTRA_KEYWORDS:
+                        raise ValueError(f"Unsupported extra keyword: {keyword}")
+
+                if type(value) is not int or value < 0:
+                    raise ValueError(
+                        f"'{keyword}' requires a non-negative integer."
+                    )
+
+                command += f" {keyword} {value}"
+
+            if group is not None:
+                if not isinstance(group, str) or not group.strip():
+                    raise ValueError("group must be a non-empty string.")
+
+                if any(char.isspace() for char in group):
+                    raise ValueError("Group ID must not contain whitespace.")
+
+                command += f" group {group}"
+
+            if nocoeff:
+                command += " nocoeff"
+
+        self.commands["system"].append(f'read_data "{filename}"')
+
+    def set_timestep(self, timestep):
+        dt = self._convert_units(timestep, "time")
+        if dt <= 0:
+            raise ValueError("Timestep must be positive.")
+        self.commands["settings"].append(f"timestep {dt}")
+
+
 
     def display_commands(self, *args, **kwargs):
         raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
 
-    def setup_lj_interactions(self, *args, **kwargs):
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+    #def setup_lj_interactions(self, *args, **kwargs):
+    #    raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
 
     def setup_langevin(self, *args, **kwargs):
         raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
@@ -70,17 +412,198 @@ class LammpsSimulation(SimulationEngine):
     def run_simulation(self, *args, **kwargs):
         raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
 
-    def __getattr__(self, attr):
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
     def _add_angle(self): # pragma: no cover
         raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+
     def _check_bond_inputs(self): # pragma: no cover
         raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
-    
+
     def _create_bond_instance(self): # pragma: no cover
         raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+
     def _get_bond_instance(self): # pragma: no cover
         raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+
     def add_instances_to_engine(self): # pragma: no cover
         raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
 
+    def write_input(self, filename='in.lammps'):
+        """Write the input file in LAMMPS format"""
+
+        with open(filename, 'w') as fout:
+            fout.write(self.WELCOME_MESSAGE + '\n')
+            fout.write('## ' + time.ctime() + "\n\n")
+            for section, commands in self.commands.items():
+                print(f"{section:<30s}", end='')
+                if len(commands) == 0:
+                    print(f"{'empty':s}")
+                    continue
+
+                fout.write(f'## {section:s} {'-'*(48-len(section)):s}\n')
+                for command in commands:
+                    fout.write(command + '\n')
+                else:
+                    print(f"{'done':s}")
+                    fout.write("\n\n")
+
+
+
+    def write_data(self, filename="system.data", register_as_system_data=False):
+        """
+        Write the configuration in LAMMPS data format.
+
+
+        register_as_system_data ('bool', optional):
+            If True, registers the generated data file in the LAMMPS
+            input script using the read_data command. Defaults to False.
+        """
+
+        particles = self.db.get_instances(pmb_type="particle")
+        es_type_map = self.db.get_es_types_map()
+
+        # Map pyMBE particle states to LAMMPS atom types
+        self.lammps_type_map = {
+            name: i
+            for i, name in enumerate(
+                sorted(es_type_map, key=es_type_map.get), start=1
+            )
+        }
+
+        with open(filename, "w") as file:
+
+            # Header
+            file.write("LAMMPS data file generated by pyMBE\n\n")
+            file.write(f"{len(particles)} atoms\n")
+            file.write(f"{len(self.lammps_type_map)} atom types\n\n")
+
+            # Simulation box
+            for axis, length in zip("xyz", self.box_l):
+                file.write(f"{0:<.4f} {length:<.4f} {axis}lo {axis}hi\n")
+
+            # Particle masses
+            file.write("\nMasses\n\n")
+
+            for name, atom_type in self.lammps_type_map.items():
+                file.write(f"{atom_type} 1.0 # {name}\n")
+
+            # Particle coordinates
+            file.write("\nAtoms # atomic\n\n")
+
+
+            for particle in particles.values():
+                atom_id = particle.particle_id + 1
+                atom_type = self.lammps_type_map[particle.initial_state]
+
+                x, y, z = particle.position
+
+                if self.atom_style == 'atomic':
+                    file.write(f"{atom_id:<5d} {atom_type:<5d} "
+                        f"{x:<.12g} {y:<.12g} {z:<.12g}\n")
+                #elif self.atom_style == 'charge': # atomic + q
+
+        if register_as_system_data:
+            self.read_data(filename=filename)
+            logging.info(
+                f"Registered '{filename}' as the LAMMPS system data file."
+            )
+
+
+    ## Private methods
+    def _define_units(self):
+        """
+        Defines derived units required by the selected LAMMPS
+        unit system using the reference units registered in pyMBE.
+        """
+
+        if self.lammps_units == 'lj':
+            required_units = (
+               "reduced_length",
+                "reduced_mass",
+                "reduced_energy",
+                "reduced_charge"
+            )
+
+            for unit in required_units:
+                if unit not in self.units:
+                    raise ValueError(
+                        f"Required reference unit '{unit}' is not defined."
+                    )
+
+            definitions = {
+                "reduced_time":
+                    "reduced_length * (reduced_mass / reduced_energy)**0.5",
+
+                "reduced_velocity":
+                    "reduced_length / reduced_time",
+
+                "reduced_force":
+                    "reduced_energy / reduced_length",
+
+                "reduced_torque":
+                    "reduced_energy",
+
+                "reduced_temperature":
+                    "reduced_energy / boltzmann_constant",
+
+                "reduced_pressure":
+                    "reduced_energy / reduced_length**3",
+
+                "reduced_viscosity":
+                    "reduced_pressure * reduced_time",
+
+                "reduced_dipole":
+                    "reduced_charge * reduced_length",
+
+                "reduced_Efield":
+                    "reduced_force / reduced_charge",
+
+                "reduced_mass_density":
+                    "reduced_mass / reduced_length**3",
+
+                "lammps_reduced_charge":
+                    "(4 * pi * vacuum_permittivity * "
+                    "reduced_length * reduced_energy)**0.5",
+            }
+
+        elif self.lammps_units == "real":
+            return
+
+        else:
+            raise NotImplementedError(
+                f"Unit style '{self.lammps_units}' is not supported."
+            )
+
+        for name, expression in definitions.items():
+            self.units.define(f"{name} = {expression}")
+
+    def _convert_units(self, quantity, quantity_type):
+        """
+        Converts a Pint quantity to the corresponding LAMMPS units
+        and returns its numerical magnitude.
+        """
+
+        unit_map = self.UNIT_MAP[self.lammps_units]
+
+        if quantity_type not in unit_map:
+            raise NotImplementedError(
+                f"Conversion of '{quantity_type}' is not supported "
+                f"for LAMMPS units '{self.lammps_units}'."
+            )
+
+        target_unit = unit_map[quantity_type]
+        target_dim = self.units.get_dimensionality(target_unit)
+
+        # Handle per-particle and molar quantities
+        if quantity_type in ("mass", "energy", "force", "torque"):
+
+            N_A = self.units.avogadro_constant
+
+            if quantity.dimensionality != target_dim:
+
+                if (quantity * N_A).dimensionality == target_dim:
+                    quantity = quantity * N_A
+
+                elif (quantity / N_A).dimensionality == target_dim:
+                    quantity = quantity / N_A
+
+        return quantity.to(target_unit).magnitude
