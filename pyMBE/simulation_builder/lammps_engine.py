@@ -583,32 +583,91 @@ class LammpsSimulation(SimulationEngine):
             raise ValueError("Timestep must be positive.")
         self.commands["settings"].append(f"timestep {dt}")
 
-    def set_neighbor(self, skin, style="bin"):
+    def set_neighbor(self, skin=None, style="bin"):
+        """
+        Sets the LAMMPS neighbor list parameters.
 
+        Args:
+            skin ('pint.Quantity', optional):
+                Extra distance beyond the interaction cutoff used
+                to construct neighbor lists. If None, the default
+                value of the selected LAMMPS unit system is used.
+
+            style ('str', optional):
+                Neighbor list construction algorithm.
+                Supported styles are "bin", "nsq", and "multi".
+                Defaults to "bin".
+        """
         if style not in ("bin", "nsq", "multi"):
             raise ValueError(f"Unsupported neighbor style: {style}")
 
+        if skin is None:
+            if self.lammps_units == "lj":
+                skin = 0.3 * self.units.reduced_length
+            elif self.lammps_units == "real":
+                skin = 2.0 * self.units.angstrom
+            else:
+                raise NotImplementedError(
+                    f"Default neighbor skin is not defined for "
+                    f"units '{self.lammps_units}'."
+                )
+
         skin = self._convert_units(skin, "length")
 
-        if skin < 0:
-            raise ValueError("Neighbor skin must be non-negative.")
+        if not math.isfinite(skin) or skin < 0:
+            raise ValueError("Neighbor skin must be finite and non-negative.")
 
         self.commands["settings"].append(
-            f"neighbor {skin} {style}"
+            f"neighbor {skin:.16g} {style}"
         )
 
     def set_neigh_modify(self, every=1, delay=0, check=True):
+        """
+        Sets the LAMMPS neighbor list rebuilding parameters.
+
+        Args:
+            every ('int', optional):
+                Interval in timesteps at which neighbor list rebuilding
+                is considered. Defaults to 1.
+
+            delay ('int', optional):
+                Minimum number of timesteps after the previous neighbor
+                list rebuild before another rebuild is considered.
+                Defaults to 0.
+
+            check ('bool', optional):
+                If True, rebuild the neighbor list only if at least
+                one particle has moved more than half the neighbor
+                skin distance, subject to every and delay.
+                If False, rebuild according to every and delay.
+                Defaults to True.
+
+        Notes:
+            A non-zero delay must be an integer multiple of every.
+        """
+        if type(every) is not int or every <= 0:
+            raise ValueError("every must be a positive integer.")
+
+        if type(delay) is not int or delay < 0:
+            raise ValueError("delay must be a non-negative integer.")
+
+        if delay % every != 0:
+            raise ValueError("delay must be a multiple of every.")
+
+        if not isinstance(check, bool):
+            raise TypeError("check must be a boolean.")
+
         check = "yes" if check else "no"
 
         self.commands["settings"].append(
             f"neigh_modify every {every} delay {delay} check {check}"
         )
 
-    def display_commands(self, *args, **kwargs):
+    def setup_langevin(self, *args, **kwargs):
         raise NotImplementedError(
             'Lammps Simulation Engine is not yet implemented')
 
-    def setup_langevin(self, *args, **kwargs):
+    def display_commands(self, *args, **kwargs):
         raise NotImplementedError(
             'Lammps Simulation Engine is not yet implemented')
 
