@@ -16,12 +16,15 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import logging
+import math
+import time
+from itertools import combinations_with_replacement
+
+import pint
+
 from pyMBE.simulation_builder.base_engine import SimulationEngine
 
-import logging
-import time
-
-from itertools import combinations_with_replacement
 
 class LammpsSimulation(SimulationEngine):
     """
@@ -53,8 +56,10 @@ class LammpsSimulation(SimulationEngine):
     SUPPORTED_UNITS = ("lj", )
     SUPPORTED_ATOM_STYLES = ("atomic", )
     SUPPORTED_PAIR_STYLES = ('lj/cut', )
+    SUPPORTED_VELOCITY_STYLES = ('create', 'set', 'scale', 'ramp', 'zero')
+    SUPPORTED_VELOCITY_DISTS = ('uniform', 'gaussian')
     UNIT_MAP = {
-        ## The unit_charge of LAMMPS and PyMBE is different
+        # The unit_charge of LAMMPS and PyMBE is different
         "lj": {
             "mass": "reduced_mass",
             "length": "reduced_length",
@@ -66,7 +71,7 @@ class LammpsSimulation(SimulationEngine):
             "temperature": "reduced_temperature",
             "pressure": "reduced_pressure",
             "dynamic_viscosity": "reduced_viscosity",
-            "charge": "lammps_reduced_charge", ## "reduced_charge",
+            "charge": "lammps_reduced_charge",  # "reduced_charge",
             "dipole": "reduced_dipole",
             "electric_field": "reduced_Efield",
             "mass_density": "reduced_mass_density"
@@ -120,7 +125,7 @@ class LammpsSimulation(SimulationEngine):
         "extra/special/per/atom",
     )
 
-    def __init__(self, box_l=None, db=None, lammps=None, units = None,
+    def __init__(self, box_l=None, db=None, lammps=None, units=None,
                  kT=None, Kw=None, seed=None, atom_style=None, lammps_units=None):
         self.box_l = box_l
         self.db = db
@@ -129,6 +134,9 @@ class LammpsSimulation(SimulationEngine):
         self.Kw = Kw
         self.seed = seed
         self.units = units
+
+        self.group_names = ['all']  # all is default
+        self.fix_names = []
 
         self.commands = {
             section: [] for section in self.COMMAND_SECTIONS
@@ -178,7 +186,6 @@ class LammpsSimulation(SimulationEngine):
                 f"LAMMPS pair style '{pair_style}' is not supported by pyMBE. "
                 f"Supported atom styles: {self.SUPPORTED_ATOM_STYLES}"
             )
-
 
         for name_i, name_j in combinations_with_replacement(
                 self.lammps_type_map, 2):
@@ -322,7 +329,6 @@ class LammpsSimulation(SimulationEngine):
             else:
                 raise ValueError(f"Unsupported read_data add argument: {add}")
 
-
             if offset is not None:
 
                 if add is None:
@@ -342,6 +348,7 @@ class LammpsSimulation(SimulationEngine):
                 command += " offset " + " ".join(map(str, offset))
 
             if shift is not None:
+
                 if add is None:
                     raise ValueError(
                         "The shift keyword requires the add keyword.")
@@ -356,8 +363,8 @@ class LammpsSimulation(SimulationEngine):
                     )
 
                 command += " shift " + " ".join(
-                                f"{self._convert_units(value, 'length'):.16g}"
-                                for value in shift)
+                    f"{self._convert_units(value, 'length'):.16g}"
+                    for value in shift)
 
             if extra is not None:
                 if not isinstance(extra, dict):
@@ -366,7 +373,8 @@ class LammpsSimulation(SimulationEngine):
                 for keyword, value in extra.items():
 
                     if keyword not in self.READ_DATA_EXTRA_KEYWORDS:
-                        raise ValueError(f"Unsupported extra keyword: {keyword}")
+                        raise ValueError(
+                            f"Unsupported extra keyword: {keyword}")
 
                 if type(value) is not int or value < 0:
                     raise ValueError(
@@ -387,19 +395,187 @@ class LammpsSimulation(SimulationEngine):
             if nocoeff:
                 command += " nocoeff"
 
-        self.commands["system"].append(f'read_data "{filename}"')
+        self.commands["system"].append(command.strip())
 
     def initialize_velocities(
-            self, temperature, seed, group="all"):
+            self,
+            group='all',
+            style='create',
+            temperature=None,
+            dist='uniform',
+            sum=False,
+            mom=True,
+            rot=False,
+            bias=False,
+            loop='all',
+            rigid=None,
+            units='box',
+            seed=42, **kwarg):
+        """
+        Initializes or modifies particle velocities using the LAMMPS
+        velocity command.
 
-        temperature = self._convert_units(
-            temperature, "temperature"
-        )
+        Args:
+            group ('str', optional):
+                ID of the particle group whose velocities are modified.
+                Defaults to "all".
 
-        self.commands["settings"].append(
-            f"velocity {group} create {temperature} {seed} "
-            "mom yes rot no dist gaussian"
-        )
+            style ('str', optional):
+                Method used to initialize or modify particle velocities.
+                Currently supported styles are "create", "set" and
+                "scale". Defaults to "create".
+
+            temperature ('pint.Quantity', optional):
+                Target temperature for the "create" and "scale" styles.
+                If None, the reference temperature defined in pyMBE
+                is used. Defaults to None.
+
+            dist ('str', optional):
+                Random velocity distribution used by the "create" style.
+                Supported distributions are "uniform" and "gaussian".
+                Defaults to "uniform".
+
+            sum ('bool', optional):
+                If True, adds the generated velocities to the existing
+                velocities instead of replacing them. Defaults to False.
+
+            mom ('bool', optional):
+                If True, removes the total linear momentum of the
+                generated velocities. Used by the "create" style.
+                Defaults to True.
+
+            rot ('bool', optional):
+                If True, removes the total angular momentum of the
+                generated velocities. Used by the "create" style.
+                Defaults to False.
+
+            bias ('bool', optional):
+                If True, accounts for velocity bias during temperature
+                calculation. Currently not supported. Defaults to False.
+
+            loop ('str', optional):
+                Determines how processors generate random velocities.
+                Supported values are "all", "local" and "geom".
+                Used by the "create" style. Defaults to "all".
+
+            rigid ('str', optional):
+                ID of a rigid-body fix used to remove linear or angular
+                momentum from individual rigid bodies.
+                Currently not supported. Defaults to None.
+
+            units ('str', optional):
+                Unit convention for velocity and coordinate arguments.
+                Currently, only "box" is supported for the "set" style.
+                Defaults to "box".
+
+            seed ('int', optional):
+                Positive integer seed for the random number generator.
+                Used by the "create" style. Defaults to 42.
+
+            **kwarg:
+                Additional style-specific arguments:
+                - vx, vy, vz ('pint.Quantity', 'str', optional):
+                Velocity components used by the "set" style.
+                None or "NULL" preserves the existing component.
+                Strings beginning with "v_" reference LAMMPS variables.
+
+        Notes:
+            - The "create" style generates random particle velocities.
+            - The "set" style assigns individual velocity components.
+            - The "scale" style rescales existing velocities to achieve
+            the specified temperature.
+            - The "ramp" and "zero" styles are currently not implemented.
+            - Physical quantities are converted to the selected LAMMPS
+            unit system before generating the command.
+            - This method registers the command without executing LAMMPS.
+        """
+        command = 'velocity '
+
+        if group not in self.group_names:
+            raise ValueError(f"Group '{group}' is not defined yet.")
+        command += f'{group} '
+
+        if style not in self.SUPPORTED_VELOCITY_STYLES:
+            raise NotImplementedError(
+                f"Unsupported velocity style {style} "
+                f"supported velocity styles {self.SUPPORTED_VELOCITY_STYLES}"
+            )
+
+        if style in ("create", "scale"):
+            if temperature is None:
+                temperature = self.kT / self.units.boltzmann_constant
+
+            temperature = self._convert_units(temperature, "temperature")
+            if not math.isfinite(temperature) or temperature <= 0:
+                raise ValueError("Temperature must be finite and positive.")
+
+        if style == 'create':
+            if type(seed) is not int or seed <= 0:
+                raise ValueError("Seed must be a positive integer.")
+
+            command += f'{style} {temperature:.16g} {seed} '
+
+            if dist not in self.SUPPORTED_VELOCITY_DISTS:
+                raise ValueError(f'Invalid velocity distribution, {dist}')
+
+            command += f'dist {dist} '
+            command += f"mom {'yes' if mom else 'no'} "
+            command += f"rot {'yes' if rot else 'no'} "
+
+            if loop not in ("all", "local", "geom"):
+                raise ValueError(f"Invalid velocity loop style: {loop}")
+            command += f"loop {loop} "
+
+        elif style == 'set':
+            if units != "box":
+                raise NotImplementedError(
+                    "Lattice velocity units are not supported yet.")
+
+            invalid_keys = set(kwarg) - {"vx", "vy", "vz"}
+            if invalid_keys:
+                raise ValueError(
+                    f"Unsupported velocity arguments: {invalid_keys}")
+
+            velocities = []
+            for axis in ("vx", "vy", "vz"):
+                value = kwarg.get(axis, None)
+
+                if value is None:
+                    velocities.append("NULL")
+
+                elif isinstance(value, str):
+                    if value != "NULL" and not value.startswith("v_"):
+                        raise ValueError(f"Invalid velocity argument: {value}")
+
+                    velocities.append(value)
+                else:
+                    value = self._convert_units(value, "velocity")
+                    if not math.isfinite(value):
+                        raise ValueError(f"{axis} must be finite.")
+
+                    velocities.append(f"{value:.16g}")
+            command += f"{style} " + " ".join(velocities) + " "
+
+        elif style == "scale":
+            command += f"{style} {temperature:.16g} "
+
+        else:
+            raise NotImplementedError('It is not implemented yet')
+
+        if style != "zero":
+            command += f"sum {'yes' if sum else 'no'} "
+
+        if bias:
+            raise NotImplementedError("Velocity bias is not supported yet.")
+
+        if rigid is not None:
+            raise NotImplementedError(
+                "Rigid velocity initialization is not supported yet.")
+
+        if style == "set":
+            command += f"units {units} "
+
+        self.commands["settings"].append(command.strip())
 
     def set_timestep(self, timestep):
         dt = self._convert_units(timestep, "time")
@@ -426,38 +602,43 @@ class LammpsSimulation(SimulationEngine):
 
         self.commands["settings"].append(
             f"neigh_modify every {every} delay {delay} check {check}"
-    )
-
+        )
 
     def display_commands(self, *args, **kwargs):
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
-
-    #def setup_lj_interactions(self, *args, **kwargs):
-    #    raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
     def setup_langevin(self, *args, **kwargs):
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
     def setup_cpH(self, *args, **kwargs):
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
     def run_simulation(self, *args, **kwargs):
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
-    def _add_angle(self): # pragma: no cover
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+    def _add_angle(self):  # pragma: no cover
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
-    def _check_bond_inputs(self): # pragma: no cover
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+    def _check_bond_inputs(self):  # pragma: no cover
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
-    def _create_bond_instance(self): # pragma: no cover
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+    def _create_bond_instance(self):  # pragma: no cover
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
-    def _get_bond_instance(self): # pragma: no cover
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+    def _get_bond_instance(self):  # pragma: no cover
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
-    def add_instances_to_engine(self): # pragma: no cover
-        raise NotImplementedError('Lammps Simulation Engine is not yet implemented')
+    def add_instances_to_engine(self):  # pragma: no cover
+        raise NotImplementedError(
+            'Lammps Simulation Engine is not yet implemented')
 
     def write_input(self, filename='in.lammps'):
         """Write the input file in LAMMPS format"""
@@ -477,8 +658,6 @@ class LammpsSimulation(SimulationEngine):
                 else:
                     print(f"{'done':s}")
                     fout.write("\n\n")
-
-
 
     def write_data(self, filename="system.data", register_as_system_data=False):
         """
@@ -521,7 +700,6 @@ class LammpsSimulation(SimulationEngine):
             # Particle coordinates
             file.write("\nAtoms # atomic\n\n")
 
-
             for particle in particles.values():
                 atom_id = particle.particle_id + 1
                 atom_type = self.lammps_type_map[particle.initial_state]
@@ -530,8 +708,8 @@ class LammpsSimulation(SimulationEngine):
 
                 if self.atom_style == 'atomic':
                     file.write(f"{atom_id:<5d} {atom_type:<5d} "
-                        f"{x:<.12g} {y:<.12g} {z:<.12g}\n")
-                #elif self.atom_style == 'charge': # atomic + q
+                               f"{x:<.12g} {y:<.12g} {z:<.12g}\n")
+                # elif self.atom_style == 'charge': # atomic + q
 
         if register_as_system_data:
             self.read_data(filename=filename)
@@ -539,8 +717,8 @@ class LammpsSimulation(SimulationEngine):
                 f"Registered '{filename}' as the LAMMPS system data file."
             )
 
+    # Private methods
 
-    ## Private methods
     def _define_units(self):
         """
         Defines derived units required by the selected LAMMPS
@@ -549,7 +727,7 @@ class LammpsSimulation(SimulationEngine):
 
         if self.lammps_units == 'lj':
             required_units = (
-               "reduced_length",
+                "reduced_length",
                 "reduced_mass",
                 "reduced_energy",
                 "reduced_charge"

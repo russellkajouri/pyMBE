@@ -16,50 +16,64 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-import re
-import json
-import pint
-import numpy as np
-import pandas as pd
-import scipy.constants
-import scipy.optimize
-import logging
 import importlib.resources
 import importlib.util
+import json
+import logging
 import math
+import re
+
+import numpy as np
+import pandas as pd
+import pint
+import scipy.constants
+import scipy.optimize
+
+from pyMBE.storage.instances.angle import AngleInstance
+from pyMBE.storage.instances.bond import BondInstance
+from pyMBE.storage.instances.hydrogel import HydrogelInstance
+from pyMBE.storage.instances.molecule import MoleculeInstance
+
+## Instances
+from pyMBE.storage.instances.particle import ParticleInstance
+from pyMBE.storage.instances.peptide import PeptideInstance
+from pyMBE.storage.instances.protein import ProteinInstance
+from pyMBE.storage.instances.residue import ResidueInstance
 
 # Database
 from pyMBE.storage.manager import Manager
 from pyMBE.storage.pint_quantity import PintQuantity
-## Templates
-from pyMBE.storage.templates.particle import ParticleTemplate, ParticleStateTemplate
-from pyMBE.storage.templates.residue import ResidueTemplate
+from pyMBE.storage.templates.angle import AngleTemplate
+from pyMBE.storage.templates.bond import BondTemplate
+from pyMBE.storage.templates.hydrogel import (
+    HydrogelChain,
+    HydrogelNode,
+    HydrogelTemplate,
+)
 from pyMBE.storage.templates.molecule import MoleculeTemplate
+
+## Templates
+from pyMBE.storage.templates.particle import (
+    ParticleStateTemplate,
+    ParticleTemplate,
+)
 from pyMBE.storage.templates.peptide import PeptideTemplate
 from pyMBE.storage.templates.protein import ProteinTemplate
-from pyMBE.storage.templates.hydrogel import HydrogelTemplate, HydrogelNode, HydrogelChain
-from pyMBE.storage.templates.bond import BondTemplate
-from pyMBE.storage.templates.angle import AngleTemplate
-## Instances
-from pyMBE.storage.instances.particle import ParticleInstance
-from pyMBE.storage.instances.residue import ResidueInstance
-from pyMBE.storage.instances.molecule import MoleculeInstance
-from pyMBE.storage.instances.peptide import PeptideInstance
-from pyMBE.storage.instances.protein import ProteinInstance
-from pyMBE.storage.instances.bond import BondInstance
-from pyMBE.storage.instances.angle import AngleInstance
-from pyMBE.storage.instances.hydrogel import HydrogelInstance
+from pyMBE.storage.templates.residue import ResidueTemplate
 
 if importlib.util.find_spec("espressomd"):
     from pyMBE.simulation_builder.espresso_engine import EspressoSimulation
-from pyMBE.simulation_builder.lammps_engine import LammpsSimulation
-from pyMBE.simulation_builder.base_engine import DummyEngine
-from pyMBE.simulation_builder.engine_protocol import LammpsProtocol
-## Reactions
-from pyMBE.storage.reactions.reaction import Reaction, ReactionParticipant
+
 # Utilities
 import pyMBE.lib.handy_functions as hf
 import pyMBE.storage.io as io
+from pyMBE.simulation_builder.base_engine import DummyEngine
+from pyMBE.simulation_builder.engine_protocol import LammpsProtocol
+from pyMBE.simulation_builder.lammps_engine import LammpsSimulation
+
+## Reactions
+from pyMBE.storage.reactions.reaction import Reaction, ReactionParticipant
+
 
 class pymbe_library():
     """
@@ -2405,7 +2419,7 @@ class pymbe_library():
             diamond_lattice ('DiamondLattice'): 
                 DiamondLattice object from the 'lib/lattice' module to be used in the LatticeBuilder.
         """
-        from .lib.lattice import LatticeBuilder, DiamondLattice
+        from .lib.lattice import DiamondLattice, LatticeBuilder
         if not isinstance(diamond_lattice, DiamondLattice):
             raise TypeError("Currently only DiamondLattice objects are supported.")
         self.lattice_builder = LatticeBuilder(lattice=diamond_lattice)
@@ -2607,7 +2621,7 @@ class pymbe_library():
                 Name of the state to be set as default initial state.
         """
         part_tpl = self.db.get_template(name=particle_name,
-        
+
                                         pmb_type="particle")
         part_tpl.initial_state = state_name
         logging.info(f"Default initial state of particle {particle_name} set to {state_name}.")
@@ -2728,14 +2742,14 @@ class pymbe_library():
         #elif isinstance(simulation_engine,LammpsProtocol):
         elif isinstance(simulation_engine, str):
             self.simulation_engine=LammpsSimulation(box_l=box_l,
-                                                      db=self.db,
-                                                      lammps=simulation_engine,
-                                                      units=self.units,
-                                                      kT=self.kT,
-                                                      Kw=self.Kw,
-                                                      seed=self.seed,
-                                                      lammps_units=lammps_units,
-                                                      atom_style=lammps_atom_style)
+                                                    db=self.db,
+                                                    lammps=simulation_engine,
+                                                    units=self.units,
+                                                    kT=self.kT,
+                                                    Kw=self.Kw,
+                                                    seed=self.seed,
+                                                    lammps_units=lammps_units,
+                                                    atom_style=lammps_atom_style)
         else:
             raise ValueError('The specified simulation engine is not implemented yet')
 
