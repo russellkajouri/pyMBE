@@ -389,12 +389,44 @@ class LammpsSimulation(SimulationEngine):
 
         self.commands["system"].append(f'read_data "{filename}"')
 
+    def initialize_velocities(
+            self, temperature, seed, group="all"):
+
+        temperature = self._convert_units(
+            temperature, "temperature"
+        )
+
+        self.commands["settings"].append(
+            f"velocity {group} create {temperature} {seed} "
+            "mom yes rot no dist gaussian"
+        )
+
     def set_timestep(self, timestep):
         dt = self._convert_units(timestep, "time")
         if dt <= 0:
             raise ValueError("Timestep must be positive.")
         self.commands["settings"].append(f"timestep {dt}")
 
+    def set_neighbor(self, skin, style="bin"):
+
+        if style not in ("bin", "nsq", "multi"):
+            raise ValueError(f"Unsupported neighbor style: {style}")
+
+        skin = self._convert_units(skin, "length")
+
+        if skin < 0:
+            raise ValueError("Neighbor skin must be non-negative.")
+
+        self.commands["settings"].append(
+            f"neighbor {skin} {style}"
+        )
+
+    def set_neigh_modify(self, every=1, delay=0, check=True):
+        check = "yes" if check else "no"
+
+        self.commands["settings"].append(
+            f"neigh_modify every {every} delay {delay} check {check}"
+    )
 
 
     def display_commands(self, *args, **kwargs):
