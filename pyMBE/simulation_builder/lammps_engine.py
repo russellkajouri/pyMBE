@@ -19,11 +19,20 @@
 import logging
 import math
 import time
+from collections.abc import Sequence
 from itertools import combinations_with_replacement
 
+import numpy as np
 import pint
+from numpy.typing import NDArray
 
 from pyMBE.simulation_builder.base_engine import SimulationEngine
+from pyMBE.storage.manager import Manager
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(levelname)s: %(message)s",
+)
 
 
 class LammpsSimulation(SimulationEngine):
@@ -52,10 +61,11 @@ class LammpsSimulation(SimulationEngine):
     - No pyMBE-specific LAMMPS styles, plugins or patches are required.
     - pyMBE works without LAMMPS and is packaged separately from it.
     """
-    WELCOME_MESSAGE = "LAMMPS input file written by PyMBE"
+    WELCOME_MESSAGE = "LAMMPS input file written by pyMBE {__version__}"
     SUPPORTED_UNITS = ("lj", )
     SUPPORTED_ATOM_STYLES = ("atomic", )
     SUPPORTED_PAIR_STYLES = ('lj/cut', )
+    LANGEVIN_THERMOSTAT_KWORDS = ("angmom", "omega", "scale", "tally", "zero")
     SUPPORTED_VELOCITY_STYLES = ('create', 'set', 'scale', 'ramp', 'zero')
     SUPPORTED_VELOCITY_DISTS = ('uniform', 'gaussian')
     UNIT_MAP = {
@@ -125,50 +135,71 @@ class LammpsSimulation(SimulationEngine):
         "extra/special/per/atom",
     )
 
-    def __init__(self, box_l=None, db=None, lammps=None, units=None,
-                 kT=None, Kw=None, seed=None, atom_style=None, lammps_units=None):
-        self.box_l = box_l
-        self.db = db
-        self.lammps = lammps
-        self.kT = kT
-        self.Kw = Kw
-        self.seed = seed
-        self.units = units
-
-        self.group_names = ['all']  # all is default
-        self.fix_names = []
-
-        self.commands = {
-            section: [] for section in self.COMMAND_SECTIONS
-        }
-
+    def __init__(
+            self,
+            box_l: Sequence[float] | NDArray | None = None,
+            db: Manager | None = None,
+            units: pint.UnitRegistry | None = None,
+            kT: pint.Quantity | None = None,
+            Kw: pint.Quantity | None = None,
+            seed: int | None = None,
+            atom_style: str | None = None,
+            lammps_units: str | None = None,
+            lammps=None
+    ):
+        if kT is None:
+            raise ValueError("kT is required")
+        if Kw is None:
+            raise ValueError("Kw is required")
+        if db is None:
+            raise ValueError("database is required")
+        if seed is None:
+            raise ValueError("seed is required")
+        if box_l is None:
+            raise ValueError("box_l is required")
+        if units is None:
+            raise ValueError('Units is required')
         if lammps_units not in self.SUPPORTED_UNITS:
             raise NotImplementedError(
-                f"LAMMPS unit style '{lammps_units}' is not supported by pyMBE. "
+                f"LAMMPS unit style '{lammps_units}' "
+                "is not supported by pyMBE.\n"
                 f"Supported unit styles: {self.SUPPORTED_UNITS}"
             )
-
-        elif lammps_units == "lj" and "reduced_mass" not in self.units:
+        elif lammps_units == "lj" \
+                and "reduced_mass" not in units:
             raise ValueError(
                 "A reference mass must be defined using "
                 "set_reduced_units(unit_mass=...) "
                 "before initializing the LAMMPS LJ engine."
             )
-
         if atom_style not in self.SUPPORTED_ATOM_STYLES:
             raise NotImplementedError(
-                f"LAMMPS atom style '{atom_style}' is not supported by pyBME. "
+                f"LAMMPS atom style '{atom_style}' is not supported by pyBME."
                 f"Supported atom styles: {self.SUPPORTED_ATOM_STYLES}"
             )
 
-        self.lammps_units = lammps_units
+        self.lammps = lammps
+        self.group_names = ['all']  # "all" is default
+        self.fix_names = []
+        self.kT = kT
+        self.Kw = Kw
+        self.db = db
+        self.seed = seed
+        self.box_l = box_l
+        self.units = units
         self.atom_style = atom_style
+        self.lammps_units = lammps_units
+        self.commands = {section: [] for section in self.COMMAND_SECTIONS}
         self._define_units()
         self.commands["header"].append(f'{"units":<15s}{self.lammps_units}')
         self.commands["header"].append(f'{"atom_style":<15s}{self.atom_style}')
         self.commands["header"].append(f'{"dimensions":<15s}{3}')
         print(f"LAMMPS unit style {lammps_units}")
 
+        logging.info(f"LAMMPS, constructor, kT {self.kT:.3e}.")
+        logging.info(f"LAMMPS, constructor, kT {self.Kw:.3e}.")
+
+    # methods
     def setup_lj_interactions(
             self,
             pair_style='lj/cut',
@@ -376,12 +407,14 @@ class LammpsSimulation(SimulationEngine):
                         raise ValueError(
                             f"Unsupported extra keyword: {keyword}")
 
-                if type(value) is not int or value < 0:
-                    raise ValueError(
-                        f"'{keyword}' requires a non-negative integer."
-                    )
+                    if not isinstance(value, int) \
+                            or not math.isfinite(value) \
+                            or value < 0:
+                        raise ValueError(
+                            f"'{keyword}' requires a non-negative integer."
+                        )
 
-                command += f" {keyword} {value}"
+                    command += f" {keyword} {value}"
 
             if group is not None:
                 if not isinstance(group, str) or not group.strip():
@@ -663,7 +696,155 @@ class LammpsSimulation(SimulationEngine):
             f"neigh_modify every {every} delay {delay} check {check}"
         )
 
-    def setup_langevin(self, *args, **kwargs):
+    def setup_langevin(
+            self,
+            fix_ID: str | None = None,
+            group_ID: str | None = None,
+            Tstart: pint.Quantity | None = None,
+            Tstop: pint.Quantity | None = None,
+            damp: pint.Quantity | None = None,
+            seed: int | None = None,
+            **kwarg):
+        """Add a Langevin thermostat command for an existing particle group.
+
+        Args:
+            fix_ID (str):
+                Unique identifier for the thermostat fix.
+            group_ID (str):
+                Name of a group registered in the simulation engine.
+            Tstart (pint.Quantity, optional):
+                Target temperature at the start of the run. If omitted,
+                uses the reference temperature defined by the engine's kT.
+            Tstop (pint.Quantity, optional):
+                Target temperature at the end of the run. If omitted,
+                uses the reference temperature independently of Tstart.
+            damp (pint.Quantity):
+                Required damping time, converted to the LAMMPS time unit.
+            seed (int, optional):
+                Positive random seed. Defaults to the engine's seed.
+            **kwarg:
+                Optional LAMMPS settings: angmom ('no' or a positive
+                numeric factor), omega, tally, and zero ('yes' or 'no').
+                The scale option is not implemented and raises Warning.
+
+        Notes:
+            Temperatures are converted to the selected LAMMPS unit system.
+            This thermostat modifies forces but does not integrate motion.
+            Use setup_integration with a separate fix ID to add NVE
+            integration for the same group.
+        """
+
+        if not isinstance(fix_ID, str):
+            raise ValueError("Invalid Fix ID")
+        if any(character.isspace() for character in fix_ID):
+            raise ValueError("fix_ID must not contain whitespace")
+        if fix_ID in self.fix_names:
+            raise ValueError(f'repeated fix ID {fix_ID} ')
+
+        if not isinstance(group_ID, str):
+            raise ValueError('groupID must be string.')
+        if group_ID not in self.group_names:
+            raise ValueError(f'selected group {group_ID} not defined')
+
+        if Tstart is None:
+            Tstart = self._convert_units(
+                self.kT / self.units.boltzmann_constant, "temperature")
+        elif not isinstance(Tstart, pint.Quantity):
+            raise ValueError("Invalid Tstart for Langevin thermostat")
+        Tstart = self._convert_units(Tstart, "temperature")
+        logging.info("LAMMPS, Langevin thermostat, "
+                     f"FixID {fix_ID}, Tstart {Tstart:.3f}")
+
+        if Tstop is None:
+            Tstop = self._convert_units(
+                self.kT / self.units.boltzmann_constant, "temperature")
+        elif not isinstance(Tstop, pint.Quantity):
+            raise ValueError("Invalid Tstart for Langevin thermostat")
+        Tstop = self._convert_units(Tstop, "temperature")
+        logging.info("LAMMPS, Langevin thermostat, "
+                     f"FixID {fix_ID}, Tstop {Tstop:.3f}")
+
+        if damp is None:
+            raise ValueError('damping factor is required')
+        damp_value = self._convert_units(damp, "time")
+
+        if seed is None:
+            seed = self.seed
+        if not isinstance(seed, int) or seed <= 0:
+            raise ValueError("seed must be a positive integer")
+
+        self.fix_names.append(str(fix_ID))
+        command = f"fix {fix_ID} {group_ID} langevin {Tstart:.3f} {Tstop:.3f} "
+        f"{damp_value:.3f} {seed}"
+
+        for word, value in kwarg.items():
+            if word not in self.LANGEVIN_THERMOSTAT_KWORDS:
+                raise ValueError(f"Inserted keyword {word} is invalid.")
+
+            if word == "angmom":
+                if isinstance(value, str) and value == "no":
+                    command += " angmom no"
+                elif (
+                    not isinstance(value, bool)
+                    and isinstance(value, (int, float))
+                    and math.isfinite(value)
+                    and value > 0
+                ):
+                    command += f" angmom {value}"
+                else:
+                    raise ValueError(
+                        "angmom must be 'no' (default) or "
+                        "a finite positive factor."
+                    )
+            if word == "omega":
+                if isinstance(value, str):
+                    if value in ("yes", "no"):
+                        command += f" omega {value}"
+                    else:
+                        raise ValueError("omega must be 'yes' or 'no' ")
+            if word == "tally":
+                if isinstance(value, str):
+                    if value in ("yes", "no"):
+                        command += f" tally {value}"
+                    else:
+                        raise ValueError("tally must be 'yes' or 'no' ")
+            if word == "zero":
+                if isinstance(value, str):
+                    if value in ("yes", "no"):
+                        command += f" zero {value}"
+                    else:
+                        raise ValueError("zero must be 'yes' or 'no' ")
+            if word == "scale":
+                raise Warning("scale is ignored for now")
+
+        self.commands["thermostat"].append(command.strip())
+
+    def setup_integration(
+            self,
+            fix_ID: str,
+            group_ID: str = "all"):
+        """Add NVE time integration, for use alongside a Langevin thermostat.
+
+        The integration fix must have its own unique ID. This method does
+        not set the timestep or start a simulation run.
+        """
+        if not isinstance(fix_ID, str) or not fix_ID.strip():
+            raise ValueError("fix_ID must be a non-empty string")
+        if any(character.isspace() for character in fix_ID):
+            raise ValueError("fix_ID must not contain whitespace")
+        if fix_ID in self.fix_names:
+            raise ValueError(f"repeated fix ID {fix_ID}")
+        if not isinstance(group_ID, str):
+            raise ValueError("group_ID must be a string")
+        if group_ID not in self.group_names:
+            raise ValueError(f"selected group {group_ID} not defined")
+
+        self.commands["integration"].append(
+            f"fix {fix_ID} {group_ID} nve"
+        )
+        self.fix_names.append(fix_ID)
+
+    def group(self):
         raise NotImplementedError(
             'Lammps Simulation Engine is not yet implemented')
 
