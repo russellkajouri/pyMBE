@@ -182,6 +182,7 @@ class LammpsSimulation(SimulationEngine):
         self.lammps = lammps
         self.group_names = ['all']  # "all" is default
         self.fix_names = []
+        self.dump_names = []
         self.kT = kT
         self.Kw = Kw
         self.db = db
@@ -931,6 +932,98 @@ class LammpsSimulation(SimulationEngine):
         self.commands["thermo"].append(
             f"thermo_style custom {' '.join(keywords)}"
         )
+
+    def setup_trajectory(
+            self,
+            dump_ID: str,
+            every: int,
+            filename: str = "trajectory.lammpstrj",
+            group_ID: str = "all",
+            style: str = "atom",
+            attributes: Sequence[str] | None = None
+    ):
+        """Add a trajectory dump command.
+
+        Args:
+            dump_ID (str):
+                Unique identifier for this dump, independent of fix IDs.
+            every (int):
+                Positive interval between snapshots, in timesteps.
+            filename (str):
+                Output filename. LAMMPS '*' and '%' patterns are supported.
+                Whitespace and input-script control characters are rejected.
+            group_ID (str):
+                Existing particle group. Defaults to 'all'.
+            style (str):
+                'custom', 'atom', or 'xyz'.
+            attributes (sequence of str, optional):
+                Fields for custom output. Defaults to id, type, x, y, z.
+                Other styles do not accept attributes. Per-atom compute,
+                fix, and variable references must be defined separately.
+            sort_by_id (bool):
+                Sort each snapshot by atom ID for consistent frame ordering.
+
+        Notes:
+            This only adds output commands; it does not start a run.
+            Attributes requiring unavailable atom properties or undefined
+            references are checked by LAMMPS when the script is executed.
+        """
+        if not isinstance(dump_ID, str) or re.fullmatch(
+            r"[A-Za-z0-9_]+", dump_ID
+        ) is None:
+            raise ValueError("dump_ID must contain letters, digits, or '_' ")
+        if dump_ID in self.dump_names:
+            raise ValueError(f"repeated dump ID {dump_ID}")
+        if not isinstance(group_ID, str) or group_ID not in self.group_names:
+            raise ValueError(f"selected group {group_ID} not defined")
+        if isinstance(every, bool) or not isinstance(every, int) or every <= 0:
+            raise ValueError("every must be a positive integer")
+        if not isinstance(filename, str) or not filename or any(
+            character.isspace() or character in '\"\'#$&'
+            for character in filename
+        ):
+            raise ValueError("filename must be a single plain LAMMPS token")
+        if style not in ("custom", "atom", "xyz", "extxyz", "dcd", "xtc"):
+            raise ValueError(
+                "style must be custom, atom, xyz, extxyz, dcd or xtc")
+
+        fields = []
+        if style == "custom":
+            if attributes is None:
+                attributes = ("id", "type", "x", "y", "z")
+            if isinstance(attributes, str) or not isinstance(
+                attributes, Sequence
+            ):
+                raise TypeError("attributes must be a sequence of strings")
+            if not attributes:
+                raise ValueError("custom style requires output attributes")
+            supported = set("""
+                id mol proc procp1 type typelabel element mass
+                x y z xs ys zs xu yu zu xsu ysu zsu ix iy iz
+                vx vy vz fx fy fz q mux muy muz mu radius diameter
+                omegax omegay omegaz angmomx angmomy angmomz tqx tqy tqz
+            """.split())
+            index = r"\[(?:[1-9][0-9]*|[0-9]*\*[0-9]*)\]"
+            reference = (
+                rf"(?:[cf]_[A-Za-z0-9_]+(?:{index})?"
+                rf"|[vid]_[A-Za-z0-9_]+|[id]2_[A-Za-z0-9_]+{index})"
+            )
+            for attribute in attributes:
+                if not isinstance(attribute, str):
+                    raise TypeError("Trajectory attributes must be strings")
+                if attribute not in supported and re.fullmatch(
+                    reference, attribute
+                ) is None:
+                    raise ValueError(f"Invalid dump attribute: {attribute}")
+                fields.append(attribute)
+        elif attributes is not None:
+            raise ValueError("Only custom style accepts attributes")
+
+        command = f"dump {dump_ID} {group_ID} {style} {every} {filename}"
+        if fields:
+            command += " " + " ".join(fields)
+        self.commands["trajectories"].append(command)
+        self.dump_names.append(dump_ID)
 
     def group(self):
         raise NotImplementedError(
