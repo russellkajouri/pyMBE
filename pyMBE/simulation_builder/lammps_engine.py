@@ -18,6 +18,7 @@
 
 import logging
 import math
+import re
 import time
 from collections.abc import Sequence
 from itertools import combinations_with_replacement
@@ -774,8 +775,8 @@ class LammpsSimulation(SimulationEngine):
             raise ValueError("seed must be a positive integer")
 
         self.fix_names.append(str(fix_ID))
-        command = f"fix {fix_ID} {group_ID} langevin {Tstart:.3f} {Tstop:.3f} "
-        f"{damp_value:.3f} {seed}"
+        command = f"fix {fix_ID} {group_ID} langevin {Tstart:.3f} {Tstop:.3f} "\
+            f"{damp_value} {seed}"
 
         for word, value in kwarg.items():
             if word not in self.LANGEVIN_THERMOSTAT_KWORDS:
@@ -843,6 +844,83 @@ class LammpsSimulation(SimulationEngine):
             f"fix {fix_ID} {group_ID} nve"
         )
         self.fix_names.append(fix_ID)
+
+    def set_thermo(self, every: int | str = 0):
+        """Set thermodynamic output frequency.
+
+        Args:
+            every (int or str):
+                Non-negative timestep interval. Zero prints only at run
+                boundaries. Alternatively, use 'v_name' for a LAMMPS
+                equal-style variable defining output timesteps; the variable
+                must be defined separately in the input script.
+        """
+        if isinstance(every, str):
+            if re.fullmatch(r"v_[A-Za-z0-9_]+", every) is None:
+                raise ValueError("every must be an integer or 'v_name'")
+        elif (
+            isinstance(every, bool)
+            or not isinstance(every, int)
+            or every < 0
+        ):
+            raise ValueError("every must be a non-negative integer")
+
+        self.commands["thermo"].append(f"thermo {every}")
+
+    def set_thermo_style(self, style: str = "one", *keywords: str):
+        """Set the format and quantities of thermodynamic output.
+
+        Args:
+            style (str):
+                'one', 'multi', 'yaml', or 'custom'.
+            *keywords (str):
+                Output fields for 'custom', for example 'step', 'temp',
+                'pe', and 'press'. Compute and fix references (c_ID, f_ID)
+                accept up to two indices; variable references (v_name)
+                accept one. Indices may include LAMMPS wildcards.
+                Other styles take no keywords. Referenced objects must
+                be defined separately in the input script.
+
+        Notes:
+            LAMMPS resets thermo_modify settings when this command runs.
+            Place any thermo_modify commands after the style command.
+        """
+        if style not in ("one", "multi", "yaml", "custom"):
+            raise ValueError("style must be one, multi, yaml, or custom")
+        if style != "custom":
+            if keywords:
+                raise ValueError("Only custom style accepts output keywords")
+            self.commands["thermo"].append(f"thermo_style {style}")
+            return
+        if not keywords:
+            raise ValueError("custom style requires at least one keyword")
+
+        supported = set("""
+            step elapsed elaplong dt time cpu tpcpu spcpu cpuuse cpuremain
+            part timeremain atoms temp press pe ke etotal evdwl ecoul epair
+            ebond eangle edihed eimp emol elong etail enthalpy ecouple
+            econserve vol density xlo xhi ylo yhi zlo zhi xy xz yz
+            avecx avecy avecz bvecx bvecy bvecz cvecx cvecy cvecz lx ly lz
+            xlat ylat zlat cella cellb cellc cellalpha cellbeta cellgamma
+            pxx pyy pzz pxy pxz pyz bonds angles dihedrals impropers
+            fmax fnorm nbuild ndanger
+        """.split())
+        index = r"\[(?:[1-9][0-9]*|[0-9]*\*[0-9]*)\]"
+        reference = (
+            rf"(?:[cf]_[A-Za-z0-9_]+(?:{index}){{0,2}}"
+            rf"|v_[A-Za-z0-9_]+(?:{index})?)"
+        )
+        for keyword in keywords:
+            if not isinstance(keyword, str):
+                raise TypeError("Thermo keywords must be strings")
+            if keyword not in supported and re.fullmatch(
+                reference, keyword
+            ) is None:
+                raise ValueError(f"Invalid thermo keyword: {keyword}")
+
+        self.commands["thermo"].append(
+            f"thermo_style custom {' '.join(keywords)}"
+        )
 
     def group(self):
         raise NotImplementedError(
