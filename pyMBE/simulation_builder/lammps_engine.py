@@ -744,6 +744,10 @@ class LammpsSimulation(SimulationEngine):
 
         if not isinstance(group_ID, str):
             raise ValueError('groupID must be string.')
+        if any(character.isspace() for character in group_ID):
+            raise ValueError("group_ID must not contain whitespace")
+        if not re.fullmatch(r"[A-Za-z0-9_]+", group_ID):
+            raise ValueError("group_ID must contain just letters, digits, or _")
         if group_ID not in self.group_names:
             raise ValueError(f'selected group {group_ID} not defined')
 
@@ -833,10 +837,16 @@ class LammpsSimulation(SimulationEngine):
             raise ValueError("fix_ID must be a non-empty string")
         if any(character.isspace() for character in fix_ID):
             raise ValueError("fix_ID must not contain whitespace")
+        if not re.fullmatch(r"[A-Za-z0-9_]+", fix_ID):
+            raise ValueError("fix_ID must contain just letters, digits, or _")
         if fix_ID in self.fix_names:
             raise ValueError(f"repeated fix ID {fix_ID}")
         if not isinstance(group_ID, str):
             raise ValueError("group_ID must be a string")
+        if any(character.isspace() for character in group_ID):
+            raise ValueError("group_ID must not contain whitespace")
+        if not re.fullmatch(r"[A-Za-z0-9_]+", group_ID):
+            raise ValueError("group_ID must contain just letters, digits, or _")
         if group_ID not in self.group_names:
             raise ValueError(f"selected group {group_ID} not defined")
 
